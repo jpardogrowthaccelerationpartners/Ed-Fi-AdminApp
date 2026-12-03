@@ -54,7 +54,7 @@ jobs:
 
       - name: Wait for services to be ready
         run: |
-          $maxAttempts = 30
+          $maxAttempts = 60
           for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
             try {
               $response = Invoke-WebRequest -Uri 'https://localhost/adminapp-api/api/healthcheck' -SkipCertificateCheck -SkipHttpErrorCheck -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 10
