@@ -8,7 +8,7 @@ And a welcome message displayed
 
 Examples:
 
-| option |
-| menu   |
-| logo   |
-| main   |
+| option  |
+| menus   |
+| logos   |
+| mains   |
