@@ -8,6 +8,7 @@ name: CI Failure Digest
 # workflow_run always runs this file from the default branch, never from the PR, so the
 # PR's code is never checked out or executed here. Its logs and job names are untrusted text.
 on:
+  workflow_dispatch:
   workflow_run:
     workflows: [On Pull Request, UI Playwright E2E]
     types: [completed]
