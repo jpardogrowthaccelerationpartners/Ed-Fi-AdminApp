@@ -1,0 +1,122 @@
+# SPDX-License-Identifier: Apache-2.0
+# Licensed to the Ed-Fi Alliance under one or more agreements.
+# The Ed-Fi Alliance licenses this file to you under the Apache License, Version 2.0.
+# See the LICENSE and NOTICES files in the project root for more information.
+
+name: CI Failure Digest
+
+# workflow_run always runs this file from the default branch, never from the PR, so the
+# PR's code is never checked out or executed here. Its logs and job names are untrusted text.
+on:
+  workflow_run:
+    workflows: [On Pull Request, UI Playwright E2E]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}-${{ github.event.workflow_run.workflow_id }}
+  cancel-in-progress: false
+
+jobs:
+  digest:
+    name: Failure digest
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      (github.event.workflow_run.conclusion == 'failure' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_URL: ${{ github.event.workflow_run.html_url }}
+      RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      WORKFLOW_NAME: ${{ github.event.workflow_run.name }}
+      WORKFLOW_PATH: ${{ github.event.workflow_run.path }}
+      EVENT_PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: eng/helpers/ci-failure-digest.ps1
+          sparse-checkout-cone-mode: false
+
+      - name: Build digest
+        id: build
+        run: |
+          . ./eng/helpers/ci-failure-digest.ps1
+          $env:MARKER = "<!-- ci-failure-digest:$(Split-Path $env:WORKFLOW_PATH -Leaf) -->"
+
+          function Set-Output([string]$Name, [string]$Value) { Add-Content $env:GITHUB_OUTPUT "$Name=$Value" }
+          function Skip([string]$Reason) {
+            Add-Content $env:GITHUB_STEP_SUMMARY "Failure digest skipped: $Reason"
+            Set-Output action none
+            exit 0
+          }
+
+          # pull_requests is empty for fork PRs, so fall back to searching by head SHA.
+          $pr = $env:EVENT_PR_NUMBER
+          if (-not $pr) {
+            $pr = gh pr list -R $env:REPO --state open --search $env:HEAD_SHA --json number --jq '.[0].number // empty'
+          }
+          if (-not $pr) { Skip "no open pull request for $env:HEAD_SHA." }
+
+          # A slow run for an older commit must not overwrite the result for the current head.
+          $currentHead = gh pr view $pr -R $env:REPO --json headRefOid --jq .headRefOid
+          if ($LASTEXITCODE -ne 0) { throw "Could not read PR #$pr." }
+          if ($currentHead -ne $env:HEAD_SHA) { Skip "run $env:RUN_ID is for $env:HEAD_SHA, PR #$pr is now at $currentHead." }
+
+          $markedComments = gh api "repos/$env:REPO/issues/$pr/comments" --paginate `
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith(env.MARKER))) | {id, body} | tojson'
+          if ($LASTEXITCODE -ne 0) { throw "Could not list comments on PR #$pr." }
+          $existing = $markedComments | Select-Object -First 1 | ConvertFrom-Json
+
+          $commentArgs = @{
+            Marker = $env:MARKER; WorkflowName = $env:WORKFLOW_NAME
+            RunId = $env:RUN_ID; RunUrl = $env:RUN_URL; HeadSha = $env:HEAD_SHA
+          }
+
+          if ($env:RUN_CONCLUSION -eq 'success') {
+            if (-not $existing) { Skip 'green run and no failure comment to resolve.' }
+            if (Test-CiCommentResolved $existing.body) { Skip 'failure comment is already resolved.' }
+            $body = Format-CiResolvedComment -PreviousBody $existing.body @commentArgs
+          } else {
+            gh run view $env:RUN_ID -R $env:REPO --log-failed > failed.log
+            if ($LASTEXITCODE -ne 0) { throw "Could not download the failed log of run $env:RUN_ID." }
+            $digest = Get-CiFailureDigest -Lines (Get-Content failed.log)
+            $body = Format-CiFailureComment -Digest $digest @commentArgs
+          }
+
+          Set-Content body.md $body
+          Add-Content $env:GITHUB_STEP_SUMMARY ($body -replace [regex]::Escape($env:MARKER), '')
+          Set-Output pr $pr
+          Set-Output comment-id "$($existing.id)"
+          Set-Output action ($existing ? 'update' : 'create')
+
+      # Dependabot-triggered runs get a read-only token, so posting fails there by design;
+      # the digest is still on this run's summary.
+      - name: Post or update PR comment
+        if: steps.build.outputs.action != 'none'
+        continue-on-error: true
+        env:
+          PR_NUMBER: ${{ steps.build.outputs.pr }}
+          COMMENT_ID: ${{ steps.build.outputs.comment-id }}
+          ACTION: ${{ steps.build.outputs.action }}
+        run: |
+          if ($env:ACTION -eq 'update') {
+            gh api -X PATCH "repos/$env:REPO/issues/comments/$env:COMMENT_ID" -F body=@body.md | Out-Null
+          } else {
+            gh pr comment $env:PR_NUMBER -R $env:REPO --body-file body.md
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Could not $env:ACTION the comment on PR #$env:PR_NUMBER." }
