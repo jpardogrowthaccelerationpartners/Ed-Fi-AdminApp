@@ -22,32 +22,35 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout the repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Delete other pre-releases
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $headers = @{
-            Accept = 'application/vnd.github+json'
-            Authorization = "Bearer $env:GH_TOKEN"
-            'X-GitHub-Api-Version' = '2022-11-28'
-          }
+          $repo = "${{ github.repository }}"
+          $token = "${{ secrets.GITHUB_TOKEN }}"
+
           $page = 1
-          $toDelete = @()
-          do {
-            $url = "https://api.github.com/repos/$env:GITHUB_REPOSITORY/releases?per_page=100&page=$page"
-            $releases = Invoke-RestMethod -Uri $url -Headers $headers
-            $toDelete += $releases | Where-Object {
-              $_.prerelease -and (
-                ($env:GITHUB_EVENT_NAME -eq 'release' -and $_.tag_name -like 'Pre-Release-*') -or
-                ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $_.tag_name -match '^(Pre-Release-)?v4\.0\.1-.+$')
-              )
-            }
-            $page += 1
-          } while ($releases.Count -gt 0)
-          foreach ($release in $toDelete) {
-            Write-Output "Deleting pre-release $($release.tag_name)"
-            Invoke-RestMethod -Method Delete -Uri $release.url -Headers $headers
+          $to_delete = @()
+          $gh_headers = @{
+              "Accept"        = "application/vnd.github+json"
+              "Authorization" = "Bearer $token"
           }
-          Write-Output "Deleted $($toDelete.Count) pre-releases."
+
+          Do {
+
+            $url = "https://api.github.com/repos/$repo/releases?per_page=100&page=$page"
+            $release_list = Invoke-RestMethod $url -Headers $gh_headers
+            $to_delete += $release_list | Where-Object { $_.tag_name -like "Pre-Release-*" -and $_.prerelease }
+
+            $page += 1
+          } While ($release_list.count -gt 0)
+
+          $deleted_count = 0
+          $to_delete | ForEach-Object {
+              "Deleting pre-release $($_.tag_name)" | Write-Output
+              Invoke-RestMethod -Method Delete -Uri $_.url -Headers $gh_headers
+              $deleted_count += 1
+          }
+          "Deleted $deleted_count pre-releases." | Write-Output
