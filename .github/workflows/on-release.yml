@@ -38,14 +38,16 @@ jobs:
 
           function Remove-PreRelease($release) {
               try {
-                  Invoke-RestMethod -Method Delete -Uri $release.url -Headers $gh_headers
+                  Invoke-RestMethod -Method Delete -Uri $release.url -Headers $gh_headers | Out-Null
               } catch {
                   $status = [int]$_.Exception.Response.StatusCode
-                  if ($status -notin 403, 429) { throw }
+                  # GitHub also answers secondary rate limits with 403, so tell them apart from permission errors by the body.
+                  $rate_limited = $status -eq 429 -or ($status -eq 403 -and $_.ErrorDetails.Message -match "rate limit")
+                  if (-not $rate_limited) { throw }
                   $wait = $_.Exception.Response.Headers.RetryAfter.Delta.TotalSeconds ?? 60
                   "Rate limited; retrying $($release.tag_name) in $wait seconds." | Write-Output
                   Start-Sleep -Seconds $wait
-                  Invoke-RestMethod -Method Delete -Uri $release.url -Headers $gh_headers
+                  Invoke-RestMethod -Method Delete -Uri $release.url -Headers $gh_headers | Out-Null
               }
           }
 
@@ -54,7 +56,7 @@ jobs:
           Do {
             $url = "https://api.github.com/repos/$env:GH_REPO/releases?per_page=100&page=$page"
             $release_list = Invoke-RestMethod $url -Headers $gh_headers
-            $to_delete += $release_list | Where-Object { $_.tag_name -like "Pre-Release-*" -and $_.prerelease }
+            $to_delete += $release_list | Where-Object { $_.tag_name -clike "Pre-Release-*" -and $_.prerelease }
 
             $page += 1
           } While ($release_list.count -gt 0)
