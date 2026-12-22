@@ -13,34 +13,36 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: on-release
+  cancel-in-progress: false
+
 jobs:
   delete-pre-releases:
     name: Delete Unnecessary Pre-Releases
     if: github.event_name != 'release' || !github.event.release.prerelease
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - name: Checkout the repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
       - name: Delete other pre-releases
         shell: pwsh
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $repo = "${{ github.repository }}"
-          $token = "${{ secrets.GITHUB_TOKEN }}"
-
+          $ErrorActionPreference = 'Stop'
           $page = 1
           $to_delete = @()
           $gh_headers = @{
               "Accept"        = "application/vnd.github+json"
-              "Authorization" = "Bearer $token"
+              "Authorization" = "Bearer $env:GH_TOKEN"
           }
 
           Do {
 
-            $url = "https://api.github.com/repos/$repo/releases?per_page=100&page=$page"
+            $url = "https://api.github.com/repos/$env:GH_REPO/releases?per_page=100&page=$page"
             $release_list = Invoke-RestMethod $url -Headers $gh_headers
             $to_delete += $release_list | Where-Object { $_.tag_name -like "Pre-Release-*" -and $_.prerelease }
 
@@ -52,5 +54,6 @@ jobs:
               "Deleting pre-release $($_.tag_name)" | Write-Output
               Invoke-RestMethod -Method Delete -Uri $_.url -Headers $gh_headers
               $deleted_count += 1
+              Start-Sleep -Seconds 1
           }
           "Deleted $deleted_count pre-releases." | Write-Output
