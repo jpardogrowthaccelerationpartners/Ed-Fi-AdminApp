@@ -20,7 +20,6 @@ concurrency:
 jobs:
   delete-pre-releases:
     name: Delete Unnecessary Pre-Releases
-    if: github.event_name != 'release' || !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -29,19 +28,30 @@ jobs:
       - name: Delete other pre-releases
         shell: pwsh
         env:
-          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $page = 1
-          $to_delete = @()
           $gh_headers = @{
               "Accept"        = "application/vnd.github+json"
               "Authorization" = "Bearer $env:GH_TOKEN"
           }
 
-          Do {
+          function Remove-PreRelease($release) {
+              try {
+                  Invoke-RestMethod -Method Delete -Uri $release.url -Headers $gh_headers
+              } catch {
+                  $status = [int]$_.Exception.Response.StatusCode
+                  if ($status -notin 403, 429) { throw }
+                  $wait = $_.Exception.Response.Headers.RetryAfter.Delta.TotalSeconds ?? 60
+                  "Rate limited; retrying $($release.tag_name) in $wait seconds." | Write-Output
+                  Start-Sleep -Seconds $wait
+                  Invoke-RestMethod -Method Delete -Uri $release.url -Headers $gh_headers
+              }
+          }
 
+          $page = 1
+          $to_delete = @()
+          Do {
             $url = "https://api.github.com/repos/$env:GH_REPO/releases?per_page=100&page=$page"
             $release_list = Invoke-RestMethod $url -Headers $gh_headers
             $to_delete += $release_list | Where-Object { $_.tag_name -like "Pre-Release-*" -and $_.prerelease }
@@ -49,11 +59,16 @@ jobs:
             $page += 1
           } While ($release_list.count -gt 0)
 
+          "### Deleted pre-releases" | Out-File $env:GITHUB_STEP_SUMMARY -Append
           $deleted_count = 0
           $to_delete | ForEach-Object {
               "Deleting pre-release $($_.tag_name)" | Write-Output
-              Invoke-RestMethod -Method Delete -Uri $_.url -Headers $gh_headers
+              Remove-PreRelease $_
+              "- ``$($_.tag_name)``" | Out-File $env:GITHUB_STEP_SUMMARY -Append
               $deleted_count += 1
+              # GitHub's secondary rate limits ask for about a second between write calls.
               Start-Sleep -Seconds 1
           }
-          "Deleted $deleted_count pre-releases." | Write-Output
+          $total = "Deleted $deleted_count pre-releases."
+          $total | Write-Output
+          "", $total | Out-File $env:GITHUB_STEP_SUMMARY -Append
